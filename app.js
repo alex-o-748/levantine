@@ -38,9 +38,16 @@ function dayKey(d = new Date()) {
 }
 function todayKey() { return dayKey(); }
 
+// Most overdue first, shuffled within each day. Dealing them in list order put
+// the same first few words (مرحبا, أهلين…) at the front of every session — and
+// a word you pressed Again on and then left stays due, so it led the very next
+// session too.
 function dueWords() {
   const now = Date.now();
-  return VOCAB.filter(w => progress[w.id] && progress[w.id].due <= now);
+  const due = VOCAB.filter(w => progress[w.id] && progress[w.id].due <= now)
+    .map(w => ({ w, day: dayKey(new Date(progress[w.id].due)), r: Math.random() }));
+  due.sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : a.r - b.r);
+  return due.map(d => d.w);
 }
 // Words with a recording come first. A recording is the only audio the app
 // has, so a word without one is taught silently — that is worth postponing,
