@@ -12,7 +12,16 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const HISTORY_KEY = "yalla.history.v1";
 
-let progress = load(STORE_KEY, {});          // { [wordId]: {box, due} }
+let progress = load(STORE_KEY, {});          // { [wordId]: {box, due, retired?} }
+// A word the learner has said they know — Knew it on first sight, or Easy on a
+// review — is retired: it is never dealt as a card again. Showing مرحبا every
+// few weeks to someone who has told us twice they know it is no use to them.
+// Words marked Knew it before this rule existed are retired here too.
+if (Object.values(progress).some(p => p.known && !p.retired)) {
+  for (const p of Object.values(progress)) if (p.known && !p.retired) retire(p);
+  save(STORE_KEY, progress);
+}
+function retire(p) { p.retired = true; p.box = INTERVALS.length - 1; delete p.due; }
 let settings = load(SETTINGS_KEY, {
   newPerDay: 8, translit: true,
   reminderTime: "19:00",        // when the daily reminder goes off, local time
@@ -44,7 +53,7 @@ function todayKey() { return dayKey(); }
 // session too.
 function dueWords() {
   const now = Date.now();
-  const due = VOCAB.filter(w => progress[w.id] && progress[w.id].due <= now)
+  const due = VOCAB.filter(w => progress[w.id] && !progress[w.id].retired && progress[w.id].due <= now)
     .map(w => ({ w, day: dayKey(new Date(progress[w.id].due)), r: Math.random() }));
   due.sort((a, b) => a.day < b.day ? -1 : a.day > b.day ? 1 : a.r - b.r);
   return due.map(d => d.w);
@@ -351,7 +360,7 @@ function tomorrowForecast() {
   const end = new Date();
   end.setHours(0, 0, 0, 0);
   end.setDate(end.getDate() + 2);  // midnight at the end of tomorrow
-  const reviews = Object.values(progress).filter(p => p.due < end.getTime()).length;
+  const reviews = Object.values(progress).filter(p => !p.retired && p.due < end.getTime()).length;
   const fresh = Math.min(settings.newPerDay, VOCAB.filter(w => !progress[w.id]).length);
   return { reviews, fresh };
 }
@@ -517,7 +526,7 @@ function nextCard() {
       <div class="grade hidden" id="fc-grade">
         <button class="btn grade-again">Again</button>
         <button class="btn grade-good">Good</button>
-        <button class="btn grade-easy">${isNew ? "Knew it" : "Easy"}</button>
+        <button class="btn grade-easy" title="You won't be shown this word again">${isNew ? "Knew it" : "Easy"}</button>
       </div>
     </div>`;
   document.getElementById("btn-quit").onclick = renderToday;
@@ -536,9 +545,6 @@ function nextCard() {
   sessionEl.querySelector(".grade-easy").onclick = () => grade(word, 2);
 }
 
-// A word already known on first sight skips straight to a two-week interval.
-const KNOWN_BOX = 4;
-
 function grade(word, quality) {
   const phase = phases[phaseIx];
   const isNew = !progress[word.id];
@@ -549,8 +555,7 @@ function grade(word, quality) {
     // today's new words — the next unseen word takes its slot and the target
     // stays where it was.
     p.known = true;
-    p.box = KNOWN_BOX;
-    p.due = Date.now() + INTERVALS[p.box] * DAY_MS;
+    retire(p);
     stats.knew.push(word);
     bump("knew");
     const next = newWords(1, [word, ...phase.queue]);
@@ -562,8 +567,13 @@ function grade(word, quality) {
     phase.queue.push(word);   // re-queue at the end of this part
     stats.missed.add(word.id);
   } else {
-    p.box = Math.min(INTERVALS.length - 1, (p.box || 0) + quality);
-    p.due = Date.now() + INTERVALS[p.box] * DAY_MS;
+    // Easy on a review means the learner knows it: retire it rather than
+    // schedule it further out.
+    if (quality === 2) retire(p);
+    else {
+      p.box = Math.min(INTERVALS.length - 1, (p.box || 0) + quality);
+      p.due = Date.now() + INTERVALS[p.box] * DAY_MS;
+    }
     phase.done++;
     if (phase.kind === "review") {
       stats.reviewed++;
@@ -682,7 +692,9 @@ function renderWords() {
           ${settings.translit ? `<span class="w-tr">${esc(w.tr)}</span>` : ""}
           <span class="w-en">${esc(w.en)}</span>
         </div>
-        <span class="w-box" title="spaced-repetition level">${p ? "●".repeat(Math.min(p.box, 5)) : ""}</span>
+        ${p && p.retired
+          ? `<button class="btn ghost small w-known" data-act="unretire" title="You marked this known — tap to review it again">✓ known</button>`
+          : `<span class="w-box" title="spaced-repetition level">${p ? "●".repeat(Math.min(p.box, 5)) : ""}</span>`}
         <button class="btn ghost small" data-act="wik" title="Wiktionary">📖</button>
       </div>`;
   }
@@ -694,6 +706,15 @@ wordList.addEventListener("click", e => {
   if (!btn) return;
   const word = VOCAB[+btn.closest(".word-row").dataset.id];
   if (btn.dataset.act === "audio") playWord(word, btn);
+  else if (btn.dataset.act === "unretire") {
+    // Back into reviews from tomorrow, at a week's spacing.
+    const p = progress[word.id];
+    delete p.retired; delete p.known;
+    p.box = 3;
+    p.due = Date.now() + DAY_MS;
+    save(STORE_KEY, progress);
+    renderWords();
+  }
   else openWiktionary(word);
 });
 
